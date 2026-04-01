@@ -1,16 +1,100 @@
-// Update this page (the content is just a fallback if you fail to update the page)
+import { motion } from "framer-motion";
+import Navbar from "@/components/Navbar";
+import HeroSection from "@/components/HeroSection";
+import PropertyCard from "@/components/PropertyCard";
+import ExperienceSection from "@/components/ExperienceSection";
+import BookingWidget from "@/components/BookingWidget";
+import Footer from "@/components/Footer";
+import { properties } from "@/data/properties";
 
-// IMPORTANT: Fully REPLACE this with your own code
-const PlaceholderIndex = () => {
-  // PLACEHOLDER: Replace this entire return statement with the user's app.
-  // The inline background color is intentionally not part of the design system.
+const Index = () => {
   return (
-    <div className="flex min-h-screen items-center justify-center" style={{ backgroundColor: '#fcfbf8' }}>
-      <img data-lovable-blank-page-placeholder="REMOVE_THIS" src="/placeholder.svg" alt="Your app will live here!" />
+    <div className="min-h-screen bg-background">
+      <Navbar />
+      <HeroSection />
+
+      {/* Welcome Section */}
+      <section className="section-padding bg-warm-white">
+        <div className="container mx-auto text-center max-w-3xl">
+          <motion.div
+            initial={{ opacity: 0, y: 30 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.8 }}
+          >
+            <p className="text-accent text-xs uppercase tracking-[0.3em] font-body mb-4">Welcome</p>
+            <h2 className="font-heading text-3xl md:text-5xl text-foreground leading-tight">
+              Experience Heritage Luxury
+            </h2>
+            <div className="luxury-divider mt-6" />
+            <p className="text-muted-foreground text-base md:text-lg mt-8 leading-relaxed font-body font-light">
+              Nestled in India's most enchanting destinations, Elysium Hotels & Resorts invites you to experience 
+              the grandeur of a bygone era. Each of our properties is a lovingly restored heritage estate, 
+              offering an intimate blend of colonial elegance and modern comfort.
+            </p>
+          </motion.div>
+        </div>
+      </section>
+
+      {/* Properties Section */}
+      <section className="section-padding bg-background">
+        <div className="container mx-auto">
+          <motion.div
+            initial={{ opacity: 0, y: 30 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.8 }}
+            className="text-center mb-16"
+          >
+            <p className="text-accent text-xs uppercase tracking-[0.3em] font-body mb-4">Our Properties</p>
+            <h2 className="font-heading text-3xl md:text-5xl text-foreground">Destinations of Distinction</h2>
+            <div className="luxury-divider mt-6" />
+          </motion.div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-10">
+            {properties.map((property, i) => (
+              <PropertyCard key={property.id} property={property} index={i} />
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Experiences */}
+      <ExperienceSection />
+
+      {/* Booking CTA */}
+      <section className="section-padding bg-secondary">
+        <div className="container mx-auto grid grid-cols-1 lg:grid-cols-2 gap-16 items-center">
+          <motion.div
+            initial={{ opacity: 0, x: -30 }}
+            whileInView={{ opacity: 1, x: 0 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.8 }}
+          >
+            <p className="text-accent text-xs uppercase tracking-[0.3em] font-body mb-4">Plan Your Visit</p>
+            <h2 className="font-heading text-3xl md:text-4xl text-foreground leading-tight">
+              Begin Your Heritage Journey
+            </h2>
+            <p className="text-muted-foreground text-base mt-6 leading-relaxed font-body font-light">
+              Whether it's an intimate getaway, a family celebration, or a moment of solitude amidst nature — 
+              let us curate an experience that will linger in your memory forever.
+            </p>
+          </motion.div>
+
+          <motion.div
+            initial={{ opacity: 0, x: 30 }}
+            whileInView={{ opacity: 1, x: 0 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.8 }}
+          >
+            <BookingWidget variant="floating" />
+          </motion.div>
+        </div>
+      </section>
+
+      <Footer />
     </div>
   );
 };
-
-const Index = PlaceholderIndex;
 
 export default Index;
