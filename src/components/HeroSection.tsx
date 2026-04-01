@@ -1,18 +1,23 @@
 import { motion } from "framer-motion";
 import { Link } from "react-router-dom";
-import heroImage from "@/assets/hero-hotel.jpg";
 
 const HeroSection = () => {
   return (
     <section className="relative h-screen overflow-hidden">
       <div className="absolute inset-0">
-        <img
-          src={heroImage}
-          alt="Elysium Heritage Hotel at golden hour"
+        <video
+          autoPlay
+          muted
+          loop
+          playsInline
           className="w-full h-full object-cover"
-          width={1920}
-          height={1080}
-        />
+          poster=""
+        >
+          <source
+            src="https://videos.pexels.com/video-files/3773486/3773486-uhd_2560_1440_30fps.mp4"
+            type="video/mp4"
+          />
+        </video>
         <div className="absolute inset-0 bg-primary/50" />
       </div>
 
