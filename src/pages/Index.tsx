@@ -3,6 +3,7 @@ import Navbar from "@/components/Navbar";
 import HeroSection from "@/components/HeroSection";
 import PropertyCard from "@/components/PropertyCard";
 import ExperienceSection from "@/components/ExperienceSection";
+import VideoShowcase from "@/components/VideoShowcase";
 import BookingWidget from "@/components/BookingWidget";
 import Footer from "@/components/Footer";
 import { properties } from "@/data/properties";
@@ -61,6 +62,9 @@ const Index = () => {
 
       {/* Experiences */}
       <ExperienceSection />
+
+      {/* Video Showcase */}
+      <VideoShowcase embedUrl="https://www.youtube.com/embed/H1CIBqDeWQ0?si=Db8qfHi_21dLifC4" />
 
       {/* Booking CTA */}
       <section className="section-padding bg-secondary">
