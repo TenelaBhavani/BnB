@@ -9,6 +9,7 @@ import PropertyDetail from "./pages/PropertyDetail.tsx";
 import Booking from "./pages/Booking.tsx";
 import Experiences from "./pages/Experiences.tsx";
 import About from "./pages/About.tsx";
+import LocateUs from "./pages/LocateUs.tsx";
 import NotFound from "./pages/NotFound.tsx";
 
 const queryClient = new QueryClient();
