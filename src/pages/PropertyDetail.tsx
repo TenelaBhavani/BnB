@@ -1,20 +1,94 @@
 import { useParams, Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { MapPin, Users, BedDouble, Bath, Star } from "lucide-react";
+import { useState, useEffect } from "react";
 import Navbar from "@/components/Navbar";
 import BookingWidget from "@/components/BookingWidget";
 import Footer from "@/components/Footer";
-import { properties } from "@/data/properties";
+
+interface Property {
+  _id: string;
+  name: string;
+  tagline: string;
+  description: string;
+  longDescription: string;
+  location: string;
+  basePrice: number;
+  maxGuests: number;
+  bedrooms: number;
+  bathrooms: number;
+  images: string[];
+  amenities: string[];
+  highlights: string[];
+}
 
 const PropertyDetail = () => {
   const { id } = useParams();
-  const property = properties.find((p) => p.id === id);
+  const [property, setProperty] = useState<Property | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [displayedImageCount, setDisplayedImageCount] = useState(6);
+  const [discoveringMore, setDiscoveringMore] = useState(false);
 
-  if (!property) {
+  useEffect(() => {
+    const fetchProperty = async () => {
+      try {
+        setLoading(true);
+        const response = await fetch(`http://localhost:3001/api/properties/${id}`, {
+          credentials: 'include',
+        });
+
+        if (!response.ok) {
+          throw new Error('Property not found');
+        }
+
+        const data = await response.json();
+        setProperty(data.data);
+        setError(null);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Error fetching property';
+        setError(message);
+        console.error('Error fetching property:', err);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    if (id) {
+      fetchProperty();
+    }
+  }, [id]);
+
+  const handleDiscoverMore = () => {
+    setDiscoveringMore(true);
+    // Simulate slight delay for smooth UX
+    setTimeout(() => {
+      setDisplayedImageCount((prev) => prev + 6);
+      setDiscoveringMore(false);
+      // Smooth scroll to gallery
+      const galleryElement = document.getElementById("gallery-grid");
+      if (galleryElement) {
+        galleryElement.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }, 300);
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="text-center">
+          <p className="font-body text-xl">Loading property...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !property) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
         <div className="text-center">
           <h1 className="font-heading text-4xl text-foreground">Property Not Found</h1>
+          <p className="text-red-500 mt-2 font-body">{error}</p>
           <Link to="/properties" className="btn-luxury mt-8 inline-block">View All Properties</Link>
         </div>
       </div>
@@ -53,8 +127,8 @@ const PropertyDetail = () => {
 
       {/* Gallery Grid */}
       <section className="section-padding bg-warm-white">
-        <div className="container mx-auto grid grid-cols-1 md:grid-cols-3 gap-4">
-          {property.images.map((img, i) => (
+        <div className="container mx-auto grid grid-cols-1 md:grid-cols-3 gap-4" id="gallery-grid">
+          {property.images.slice(0, displayedImageCount).map((img, i) => (
             <motion.div
               key={i}
               initial={{ opacity: 0, y: 20 }}
@@ -74,6 +148,22 @@ const PropertyDetail = () => {
             </motion.div>
           ))}
         </div>
+
+        {/* Discover More Button */}
+        {displayedImageCount < property.images.length && (
+          <div className="container mx-auto mt-12 flex justify-center">
+            <motion.button
+              onClick={handleDiscoverMore}
+              disabled={discoveringMore}
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.6 }}
+              className="btn-luxury disabled:opacity-75 disabled:cursor-not-allowed"
+            >
+              {discoveringMore ? "Loading..." : "Discover More"}
+            </motion.button>
+          </div>
+        )}
       </section>
 
       {/* Details + Booking */}
@@ -142,10 +232,10 @@ const PropertyDetail = () => {
             <div className="sticky top-28">
               <div className="text-center mb-6">
                 <p className="text-muted-foreground text-xs uppercase tracking-widest font-body">From</p>
-                <p className="font-heading text-3xl text-foreground">₹{property.pricePerNight.toLocaleString()}</p>
+                <p className="font-heading text-3xl text-foreground">₹{property.basePrice.toLocaleString()}</p>
                 <p className="text-muted-foreground text-xs font-body">per night</p>
               </div>
-              <BookingWidget propertyId={property.id} variant="inline" />
+              <BookingWidget propertyId={property._id} variant="inline" />
             </div>
           </div>
         </div>

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Menu, X } from "lucide-react";
+import { Menu, X, LogOut } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { useAuth } from "@/contexts/AuthContext";
 
 const navLinks = [
   { label: "Home", path: "/" },
@@ -15,6 +16,12 @@ const Navbar = () => {
   const [isOpen, setIsOpen] = useState(false);
   const location = useLocation();
   const isHome = location.pathname === "/";
+  const { user, logout } = useAuth();
+
+  const handleLogout = () => {
+    logout();
+    setIsOpen(false);
+  };
 
   return (
     <nav className={`fixed top-0 left-0 right-0 z-50 transition-all duration-500 ${
@@ -43,6 +50,33 @@ const Navbar = () => {
           <Link to="/booking" className="btn-luxury text-primary-foreground border-gold-light hover:bg-gold hover:text-primary text-[11px]">
             Book Now
           </Link>
+
+          {/* Auth Section */}
+          <div className="flex items-center gap-4 ml-6 border-l border-gold-light pl-6">
+            {user ? (
+              <>
+                <span className="text-primary-foreground text-sm font-body">
+                  {user.username}
+                </span>
+                <button
+                  onClick={handleLogout}
+                  className="text-primary-foreground/80 hover:text-gold transition-colors flex items-center gap-2"
+                  title="Logout"
+                >
+                  <LogOut size={18} />
+                </button>
+              </>
+            ) : (
+              <>
+                <Link to="/login" className="text-primary-foreground/80 hover:text-gold text-xs uppercase tracking-[0.2em] font-body transition-colors">
+                  Login
+                </Link>
+                <Link to="/register" className="btn-luxury text-primary-foreground border-gold-light hover:bg-gold hover:text-primary text-[11px]">
+                  Register
+                </Link>
+              </>
+            )}
+          </div>
         </div>
 
         <button
@@ -80,6 +114,41 @@ const Navbar = () => {
               >
                 Book Now
               </Link>
+
+              {/* Mobile Auth Section */}
+              <div className="border-t border-gold-light pt-6 w-full flex flex-col items-center gap-4">
+                {user ? (
+                  <>
+                    <span className="text-primary-foreground text-sm font-body">
+                      {user.username}
+                    </span>
+                    <button
+                      onClick={handleLogout}
+                      className="text-primary-foreground/80 hover:text-gold transition-colors flex items-center gap-2 text-sm uppercase tracking-[0.2em] font-body"
+                    >
+                      <LogOut size={18} />
+                      Logout
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <Link
+                      to="/login"
+                      onClick={() => setIsOpen(false)}
+                      className="text-primary-foreground/80 hover:text-gold text-sm uppercase tracking-[0.2em] font-body transition-colors"
+                    >
+                      Login
+                    </Link>
+                    <Link
+                      to="/register"
+                      onClick={() => setIsOpen(false)}
+                      className="btn-luxury text-primary-foreground border-gold-light hover:bg-gold hover:text-primary"
+                    >
+                      Register
+                    </Link>
+                  </>
+                )}
+              </div>
             </div>
           </motion.div>
         )}

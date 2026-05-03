@@ -1,0 +1,714 @@
+import { Router, Response, Request, raw } from 'express';
+import { body, validationResult } from 'express-validator';
+import Stripe from 'stripe';
+import Booking from '../models/Booking.js';
+import { verifyAuth, AuthRequest } from '../middleware/auth.js';
+import { adminAuth, AdminRequest } from '../middleware/adminAuth.js';
+import {
+  sendBookingConfirmationEmail,
+  sendPaymentSuccessEmail,
+  sendPaymentFailureEmail,
+  sendRefundEmail,
+} from '../services/emailService.js';
+
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || '', {
+  apiVersion: '2023-08-16',
+});
+
+const router = Router();
+
+/**
+ * Create a Stripe Payment Intent for a booking
+ * POST /api/payments/create-intent
+ */
+router.post(
+  '/create-intent',
+  [
+    body('bookingId').notEmpty().withMessage('Booking ID is required'),
+    body('totalPrice').isFloat({ min: 0.01 }).withMessage('Total price must be positive'),
+    body('guestEmail').isEmail().withMessage('Valid email is required'),
+  ],
+  async (req: Request, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ errors: errors.array() });
+      return;
+    }
+
+    try {
+      const { bookingId, totalPrice, guestEmail, currency = 'usd' } = req.body;
+
+      // Verify the booking exists
+      const booking = await Booking.findById(bookingId);
+      if (!booking) {
+        res.status(404).json({ message: 'Booking not found' });
+        return;
+      }
+
+      // If booking has a userId (authenticated user), verify it matches the request
+      const authUserId = (req as any).userId;
+      if (booking.userId && authUserId && booking.userId.toString() !== authUserId) {
+        res.status(403).json({ message: 'Unauthorized to access this booking' });
+        return;
+      }
+
+      // Convert amount to cents (for most currencies)
+      const amountInCents = Math.round(totalPrice * 100);
+
+      // Create or get Stripe customer
+      let customerId = booking.stripeCustomerId;
+
+      if (!customerId) {
+        // Create a new customer in Stripe
+        const customer = await stripe.customers.create({
+          email: guestEmail,
+          metadata: {
+            userId: authUserId || 'guest',
+            bookingId: bookingId,
+          },
+        });
+        customerId = customer.id;
+
+        // Update booking with customer ID
+        booking.stripeCustomerId = customerId;
+        await booking.save();
+      }
+
+      // Create a payment intent
+      const paymentIntent = await stripe.paymentIntents.create({
+        amount: amountInCents,
+        currency: currency.toLowerCase(),
+        customer: customerId,
+        description: `Booking for property ${booking.propertyId}`,
+        metadata: {
+          bookingId: bookingId,
+          userId: authUserId || 'guest',
+        },
+      });
+
+      // Update booking with payment intent ID
+      booking.stripePaymentIntentId = paymentIntent.id;
+      booking.paymentStatus = 'pending';
+      await booking.save();
+
+      res.status(200).json({
+        success: true,
+        clientSecret: paymentIntent.client_secret,
+        paymentIntentId: paymentIntent.id,
+      });
+    } catch (error: any) {
+      console.error('Error creating payment intent:', error);
+      res.status(500).json({
+        message: error.message || 'Error creating payment intent',
+      });
+    }
+  }
+);
+
+/**
+ * Handle Stripe webhook events
+ * POST /api/payments/webhook
+ */
+router.post(
+  '/webhook',
+  raw({ type: 'application/json' }),
+  async (req: Request, res: Response): Promise<void> => {
+    const sig = req.headers['stripe-signature'] as string;
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+
+    if (!webhookSecret) {
+      res.status(400).json({ message: 'Webhook secret not configured' });
+      return;
+    }
+
+    let event: Stripe.Event;
+
+    try {
+      // Verify the webhook signature
+      event = stripe.webhooks.constructEvent(req.body, sig, webhookSecret);
+    } catch (error: any) {
+      console.error('Webhook signature verification failed:', error.message);
+      res.status(400).json({ message: 'Invalid webhook signature' });
+      return;
+    }
+
+    try {
+      // Handle payment intent success event
+      if (event.type === 'payment_intent.succeeded') {
+        const paymentIntent = event.data.object as Stripe.PaymentIntent;
+        const bookingId = paymentIntent.metadata?.bookingId;
+
+        if (bookingId) {
+          const booking = await Booking.findByIdAndUpdate(
+            bookingId,
+            {
+              paymentStatus: 'completed',
+              status: 'confirmed',
+              stripePaymentIntentId: paymentIntent.id,
+            },
+            { new: true }
+          );
+
+          console.log(`Payment successful for booking: ${bookingId}`, {
+            amount: paymentIntent.amount,
+            currency: paymentIntent.currency,
+          });
+
+          // Send payment success email
+          if (booking) {
+            try {
+              await sendPaymentSuccessEmail(booking);
+            } catch (emailError) {
+              console.error('Error sending payment success email:', emailError);
+              // Don't fail the webhook if email fails, just log it
+            }
+          }
+        }
+      }
+
+      // Handle payment intent failure event
+      if (event.type === 'payment_intent.payment_failed') {
+        const paymentIntent = event.data.object as Stripe.PaymentIntent;
+        const bookingId = paymentIntent.metadata?.bookingId;
+
+        if (bookingId) {
+          const booking = await Booking.findByIdAndUpdate(
+            bookingId,
+            {
+              paymentStatus: 'failed',
+              stripePaymentIntentId: paymentIntent.id,
+            },
+            { new: true }
+          );
+
+          console.log(`Payment failed for booking: ${bookingId}`, {
+            error: paymentIntent.last_payment_error,
+          });
+
+          // Send payment failure email
+          if (booking) {
+            try {
+              const errorMessage = paymentIntent.last_payment_error?.message;
+              await sendPaymentFailureEmail(booking, errorMessage);
+            } catch (emailError) {
+              console.error('Error sending payment failure email:', emailError);
+              // Don't fail the webhook if email fails, just log it
+            }
+          }
+        }
+      }
+
+      // Acknowledge receipt of the webhook
+      res.status(200).json({ received: true });
+    } catch (error: any) {
+      console.error('Error processing webhook:', error);
+      res.status(500).json({ message: 'Error processing webhook' });
+    }
+  }
+);
+
+/**
+ * Confirm payment with card details
+ * POST /api/payments/confirm-card
+ */
+router.post(
+  '/confirm-card',
+  verifyAuth,
+  [
+    body('bookingId').notEmpty().withMessage('Booking ID is required'),
+    body('clientSecret').notEmpty().withMessage('Client secret is required'),
+    body('cardNumber').notEmpty().withMessage('Card number is required'),
+    body('expMonth').notEmpty().withMessage('Expiry month is required'),
+    body('expYear').notEmpty().withMessage('Expiry year is required'),
+    body('cvc').notEmpty().withMessage('CVC is required'),
+    body('guestEmail').isEmail().withMessage('Valid email is required'),
+  ],
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ errors: errors.array() });
+      return;
+    }
+
+    try {
+      const { bookingId, clientSecret, cardNumber, expMonth, expYear, cvc, guestName, guestEmail } = req.body;
+
+      // Verify the booking exists
+      const booking = await Booking.findById(bookingId);
+      if (!booking) {
+        res.status(404).json({ message: 'Booking not found' });
+        return;
+      }
+
+      if (booking.userId && booking.userId.toString() !== req.userId) {
+        res.status(403).json({ message: 'Unauthorized to access this booking' });
+        return;
+      }
+
+      // Create a payment method from card details
+      const paymentMethod = await stripe.paymentMethods.create({
+        type: 'card',
+        card: {
+          number: cardNumber,
+          exp_month: parseInt(expMonth),
+          exp_year: parseInt(expYear),
+          cvc: cvc,
+        },
+        billing_details: {
+          name: guestName,
+          email: guestEmail,
+        },
+      });
+
+      // Confirm the payment intent with the payment method
+      const paymentIntentId = clientSecret.split('_secret_')[0];
+      const paymentIntent = await stripe.paymentIntents.confirm(paymentIntentId, {
+        payment_method: paymentMethod.id,
+        return_url: `${process.env.FRONTEND_URL || 'http://localhost:8081'}/booking-confirmation`,
+      });
+
+      if (paymentIntent.status === 'succeeded') {
+        // Update booking status
+        await Booking.findByIdAndUpdate(
+          bookingId,
+          {
+            paymentStatus: 'completed',
+            status: 'confirmed',
+            stripePaymentIntentId: paymentIntent.id,
+          },
+          { new: true }
+        );
+
+        res.status(200).json({
+          success: true,
+          message: 'Payment successful',
+          paymentIntentId: paymentIntent.id,
+        });
+      } else if (paymentIntent.status === 'requires_action' || paymentIntent.status === 'requires_payment_method') {
+        res.status(402).json({
+          success: false,
+          message: 'Additional authentication required',
+          clientSecret: paymentIntent.client_secret,
+        });
+      } else {
+        res.status(402).json({
+          success: false,
+          message: 'Payment declined',
+          error: paymentIntent.last_payment_error?.message || 'Payment failed',
+        });
+      }
+    } catch (error: any) {
+      console.error('Error confirming card payment:', error);
+      res.status(500).json({
+        success: false,
+        message: error.message || 'Error processing payment',
+      });
+    }
+  }
+);
+
+/**
+ * Confirm payment intent
+ * POST /api/payments/confirm
+ */
+router.post(
+  '/confirm',
+  verifyAuth,
+  [
+    body('clientSecret').notEmpty().withMessage('Client secret is required'),
+    body('paymentMethodId').notEmpty().withMessage('Payment method ID is required'),
+  ],
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ errors: errors.array() });
+      return;
+    }
+
+    try {
+      const { clientSecret, paymentMethodId } = req.body;
+
+      // Confirm the payment intent with Stripe
+      const paymentIntentId = clientSecret.split('_secret_')[0];
+      const paymentIntent = await stripe.paymentIntents.confirm(paymentIntentId, {
+        payment_method: paymentMethodId,
+        return_url: `${process.env.FRONTEND_URL || 'http://localhost:8081'}/booking-confirmation`,
+      });
+
+      if (paymentIntent.status === 'succeeded') {
+        const bookingId = paymentIntent.metadata?.bookingId;
+        if (bookingId) {
+          // Update booking status
+          await Booking.findByIdAndUpdate(
+            bookingId,
+            {
+              paymentStatus: 'completed',
+              status: 'confirmed',
+              stripePaymentIntentId: paymentIntent.id,
+            },
+            { new: true }
+          );
+        }
+
+        res.status(200).json({
+          success: true,
+          message: 'Payment successful',
+          paymentIntentId: paymentIntent.id,
+        });
+      } else if (paymentIntent.status === 'requires_action') {
+        res.status(200).json({
+          success: false,
+          message: 'Additional authentication required',
+          clientSecret: paymentIntent.client_secret,
+        });
+      } else {
+        res.status(402).json({
+          success: false,
+          message: 'Payment declined',
+          error: paymentIntent.last_payment_error?.message,
+        });
+      }
+    } catch (error: any) {
+      console.error('Error confirming payment:', error);
+      res.status(500).json({
+        success: false,
+        message: error.message || 'Error confirming payment',
+      });
+    }
+  }
+);
+
+/**
+ * Retry a failed payment
+ * PUT /api/payments/:bookingId/retry
+ */
+router.put(
+  '/:bookingId/retry',
+  verifyAuth,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const { bookingId } = req.params;
+
+      const booking = await Booking.findById(bookingId);
+      if (!booking) {
+        res.status(404).json({ message: 'Booking not found' });
+        return;
+      }
+
+      if (booking.userId && booking.userId.toString() !== req.userId) {
+        res.status(403).json({ message: 'Unauthorized to access this booking' });
+        return;
+      }
+
+      if (booking.paymentStatus === 'completed') {
+        res.status(400).json({ message: 'Payment already completed for this booking' });
+        return;
+      }
+
+      // Create a new payment intent for retry
+      const amountInCents = Math.round(booking.totalPrice * 100);
+
+      const paymentIntent = await stripe.paymentIntents.create({
+        amount: amountInCents,
+        currency: 'usd',
+        customer: booking.stripeCustomerId,
+        description: `Booking for property ${booking.propertyId} - Retry`,
+        metadata: {
+          bookingId: bookingId,
+          userId: (req as any).userId || 'guest',
+          retryAttempt: 'true',
+        },
+      });
+
+      // Update booking with new payment intent ID
+      booking.stripePaymentIntentId = paymentIntent.id;
+      await booking.save();
+
+      res.status(200).json({
+        success: true,
+        clientSecret: paymentIntent.client_secret,
+        paymentIntentId: paymentIntent.id,
+      });
+    } catch (error: any) {
+      console.error('Error retrying payment:', error);
+      res.status(500).json({
+        success: false,
+        message: error.message || 'Error retrying payment',
+      });
+    }
+  }
+);
+
+/**
+ * Refund a booking payment (user can refund their own, admin can refund any)
+ * POST /api/payments/:bookingId/refund
+ */
+router.post(
+  '/:bookingId/refund',
+  verifyAuth,
+  [
+    body('reason').optional().isString().withMessage('Reason must be a string'),
+    body('amount').optional().isFloat({ min: 0 }).withMessage('Amount must be positive'),
+  ],
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ errors: errors.array() });
+      return;
+    }
+
+    try {
+      const { bookingId } = req.params;
+      const { reason, amount } = req.body;
+
+      const booking = await Booking.findById(bookingId);
+      if (!booking) {
+        res.status(404).json({ message: 'Booking not found' });
+        return;
+      }
+
+      // Only allow user to refund their own booking (unless admin - handled in separate endpoint)
+      if (booking.userId && booking.userId.toString() !== req.userId) {
+        res.status(403).json({ message: 'Unauthorized to refund this booking' });
+        return;
+      }
+
+      if (booking.paymentStatus !== 'completed') {
+        res.status(400).json({ message: 'Only completed payments can be refunded' });
+        return;
+      }
+
+      if (!booking.stripePaymentIntentId) {
+        res.status(400).json({ message: 'No Stripe payment found for this booking' });
+        return;
+      }
+
+      // Retrieve the payment intent to get the charge ID
+      const paymentIntent = (await stripe.paymentIntents.retrieve(booking.stripePaymentIntentId)) as any;
+
+      const charges = paymentIntent.charges?.data || [];
+      if (charges.length === 0) {
+        res.status(400).json({ message: 'No charge found for this payment' });
+        return;
+      }
+
+      const chargeId = charges[0].id;
+      const refundAmount = amount ? Math.round(amount * 100) : undefined;
+
+      // Create refund in Stripe
+      const refund = await stripe.refunds.create({
+        charge: chargeId,
+        amount: refundAmount,
+        reason: 'requested_by_customer',
+        metadata: {
+          bookingId: bookingId,
+          reason: reason || 'User requested refund',
+        },
+      });
+
+      // Update booking with refund status
+      await Booking.findByIdAndUpdate(
+        bookingId,
+        {
+          paymentStatus: 'refunded',
+          status: 'cancelled',
+          refundAmount: refundAmount ? refundAmount / 100 : booking.totalPrice,
+          refundReason: reason || 'User requested refund',
+        },
+        { new: true }
+      );
+
+      // Send refund confirmation email
+      try {
+        const refundedAmount = refundAmount ? refundAmount / 100 : booking.totalPrice;
+        await sendRefundEmail(booking, refundedAmount);
+      } catch (emailError) {
+        console.error('Error sending refund email:', emailError);
+        // Don't fail the request if email fails
+      }
+
+      console.log(`Refund processed for booking ${bookingId}`, {
+        refundId: refund.id,
+        amount: refund.amount,
+      });
+
+      res.status(200).json({
+        success: true,
+        message: 'Refund processed successfully',
+        refundId: refund.id,
+        refundAmount: refund.amount / 100,
+      });
+    } catch (error: any) {
+      console.error('Error processing refund:', error);
+      res.status(500).json({
+        success: false,
+        message: error.message || 'Error processing refund',
+      });
+    }
+  }
+);
+
+/**
+ * Admin endpoint: Refund any booking (admin only)
+ * POST /api/payments/admin/:bookingId/refund
+ */
+router.post(
+  '/admin/:bookingId/refund',
+  adminAuth,
+  [
+    body('reason').isString().withMessage('Reason is required'),
+    body('amount').optional().isFloat({ min: 0 }).withMessage('Amount must be positive'),
+    body('sendEmail').optional().isBoolean().withMessage('Send email flag must be boolean'),
+  ],
+  async (req: AdminRequest, res: Response): Promise<void> => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      res.status(400).json({ errors: errors.array() });
+      return;
+    }
+
+    try {
+      const { bookingId } = req.params;
+      const { reason, amount, sendEmail = true } = req.body;
+
+      const booking = await Booking.findById(bookingId);
+      if (!booking) {
+        res.status(404).json({ message: 'Booking not found' });
+        return;
+      }
+
+      if (booking.paymentStatus !== 'completed') {
+        res.status(400).json({ message: 'Only completed payments can be refunded' });
+        return;
+      }
+
+      if (!booking.stripePaymentIntentId) {
+        res.status(400).json({ message: 'No Stripe payment found for this booking' });
+        return;
+      }
+
+      // Retrieve the payment intent to get the charge ID
+      const paymentIntent = (await stripe.paymentIntents.retrieve(booking.stripePaymentIntentId)) as any;
+
+      const charges = paymentIntent.charges?.data || [];
+      if (charges.length === 0) {
+        res.status(400).json({ message: 'No charge found for this payment' });
+        return;
+      }
+
+      const chargeId = charges[0].id;
+      const refundAmount = amount ? Math.round(amount * 100) : undefined;
+
+      // Create refund in Stripe
+      const refund = await stripe.refunds.create({
+        charge: chargeId,
+        amount: refundAmount,
+        reason: 'requested_by_customer',
+        metadata: {
+          bookingId: bookingId,
+          reason: reason,
+          issuedBy: 'admin',
+        },
+      });
+
+      // Update booking with refund status
+      const updatedBooking = await Booking.findByIdAndUpdate(
+        bookingId,
+        {
+          paymentStatus: 'refunded',
+          status: 'cancelled',
+          refundAmount: refundAmount ? refundAmount / 100 : booking.totalPrice,
+          refundReason: reason,
+        },
+        { new: true }
+      );
+
+      // Send refund confirmation email if requested
+      if (sendEmail && updatedBooking) {
+        try {
+          const refundedAmount = refundAmount ? refundAmount / 100 : booking.totalPrice;
+          await sendRefundEmail(updatedBooking, refundedAmount);
+        } catch (emailError) {
+          console.error('Error sending refund email:', emailError);
+          // Don't fail the request if email fails
+        }
+      }
+
+      console.log(`Admin refund processed for booking ${bookingId}`, {
+        refundId: refund.id,
+        amount: refund.amount,
+        reason: reason,
+      });
+
+      res.status(200).json({
+        success: true,
+        message: 'Refund processed successfully',
+        refundId: refund.id,
+        refundAmount: refund.amount / 100,
+        booking: updatedBooking,
+      });
+    } catch (error: any) {
+      console.error('Error processing admin refund:', error);
+      res.status(500).json({
+        success: false,
+        message: error.message || 'Error processing refund',
+      });
+    }
+  }
+);
+
+/**
+ * Get payment status for a booking
+ * GET /api/payments/status/:bookingId
+ */
+router.get(
+  '/status/:bookingId',
+  verifyAuth,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const { bookingId } = req.params;
+
+      const booking = await Booking.findById(bookingId);
+      if (!booking) {
+        res.status(404).json({ message: 'Booking not found' });
+        return;
+      }
+
+      if (booking.userId && booking.userId.toString() !== req.userId) {
+        res.status(403).json({ message: 'Unauthorized to access this booking' });
+        return;
+      }
+
+      // Get payment intent status from Stripe
+      let stripeStatus = null;
+      if (booking.stripePaymentIntentId) {
+        const paymentIntent = await stripe.paymentIntents.retrieve(booking.stripePaymentIntentId);
+        stripeStatus = {
+          paymentIntentId: paymentIntent.id,
+          status: paymentIntent.status,
+          clientSecret: paymentIntent.client_secret,
+          lastPaymentError: paymentIntent.last_payment_error?.message,
+        };
+      }
+
+      res.status(200).json({
+        success: true,
+        data: {
+          bookingId: booking._id,
+          bookingStatus: booking.status,
+          paymentStatus: booking.paymentStatus,
+          totalPrice: booking.totalPrice,
+          stripe: stripeStatus,
+        },
+      });
+    } catch (error: any) {
+      console.error('Error getting payment status:', error);
+      res.status(500).json({
+        success: false,
+        message: error.message || 'Error getting payment status',
+      });
+    }
+  }
+);
+
+export default router;

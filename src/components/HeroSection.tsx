@@ -5,19 +5,11 @@ const HeroSection = () => {
   return (
     <section className="relative h-screen overflow-hidden">
       <div className="absolute inset-0">
-        <video
-          autoPlay
-          muted
-          loop
-          playsInline
+        <img
+          src="https://wallpapercave.com/wp/wp2542301.jpg"
+          alt="Heritage stay background"
           className="w-full h-full object-cover"
-          poster=""
-        >
-          <source
-            src="https://videos.pexels.com/video-files/3773486/3773486-uhd_2560_1440_30fps.mp4"
-            type="video/mp4"
-          />
-        </video>
+        />
         <div className="absolute inset-0 bg-primary/50" />
       </div>
 

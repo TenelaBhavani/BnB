@@ -1,7 +1,11 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { Calendar, Users } from "lucide-react";
-import { properties } from "@/data/properties";
+
+interface Property {
+  _id: string;
+  name: string;
+}
 
 interface BookingWidgetProps {
   propertyId?: string;
@@ -10,13 +14,37 @@ interface BookingWidgetProps {
 
 const BookingWidget = ({ propertyId, variant = "floating" }: BookingWidgetProps) => {
   const navigate = useNavigate();
+  const [properties, setProperties] = useState<Property[]>([]);
   const [checkIn, setCheckIn] = useState("");
   const [checkOut, setCheckOut] = useState("");
   const [guests, setGuests] = useState(2);
   const [selectedProperty, setSelectedProperty] = useState(propertyId || "");
 
+  // Fetch properties on mount
+  useEffect(() => {
+    const fetchProperties = async () => {
+      try {
+        const response = await fetch('http://localhost:3001/api/properties', {
+          credentials: 'include',
+        });
+        if (response.ok) {
+          const data = await response.json();
+          setProperties(data.data || []);
+        }
+      } catch (err) {
+        console.error('Error fetching properties:', err);
+      }
+    };
+
+    fetchProperties();
+  }, []);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    // Store the selected property ID in sessionStorage for the booking page
+    if (selectedProperty) {
+      sessionStorage.setItem('selectedPropertyId', selectedProperty);
+    }
     const params = new URLSearchParams({
       property: selectedProperty,
       checkIn,
@@ -46,7 +74,7 @@ const BookingWidget = ({ propertyId, variant = "floating" }: BookingWidgetProps)
           >
             <option value="">Select a property</option>
             {properties.map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
+              <option key={p._id} value={p._id}>{p.name}</option>
             ))}
           </select>
         </div>

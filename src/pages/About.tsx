@@ -2,8 +2,9 @@ import { motion } from "framer-motion";
 import { Link } from "react-router-dom";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
-import diningImage from "@/assets/dining-experience.jpg";
-import heroImage from "@/assets/hero-hotel.jpg";
+
+const diningImage = "https://media.cntraveler.com/photos/53da60a46dec627b149e66f4/master/pass/hilton-moorea-lagoon-resort-spa-moorea-french-poly--110160-1.jpg";
+const heroImage = "https://www.thepinnaclelist.com/wp-content/uploads/2021/04/001-W-Maldives-Luxury-Resort-Fesdu-Island-Maldives.jpg";
 
 const About = () => {
   return (
